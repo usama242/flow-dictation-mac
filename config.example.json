@@ -85,7 +85,7 @@
   },
   "ui": {
     "enabled": true,
-    "show_floating_pill": true,
+    "show_floating_pill": false,
     "open_history_on_start": true,
     "pill_opacity": 0.94,
     "pill_bottom_offset_px": 56

@@ -616,6 +616,9 @@ def main(argv: list[str] | None = None) -> int:
         log_event(logger, "signal_received", signum=signum)
         controller.shutdown()
         controller.ui.stop()
+        if signum == signal.SIGINT:
+            raise KeyboardInterrupt
+        raise SystemExit(0)
 
     signal.signal(signal.SIGINT, _sig_handler)
     signal.signal(signal.SIGTERM, _sig_handler)

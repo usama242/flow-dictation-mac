@@ -133,7 +133,7 @@ class UIConfig:
     """Configuration for the floating status pill and history companion window."""
 
     enabled: bool = True
-    show_floating_pill: bool = True
+    show_floating_pill: bool = False
     open_history_on_start: bool = True
     pill_opacity: float = 0.94
     pill_bottom_offset_px: int = 56

@@ -481,8 +481,8 @@ class TkFlowUI(BaseFlowUI):
         ).pack(side="right")
 
         # Main split pane: left history list, right detail inspector
-        body = tk.Frame(self.root, bg=self.BG_ROOT, padx=16, pady=(0, 14))
-        body.pack(fill="both", expand=True)
+        body = tk.Frame(self.root, bg=self.BG_ROOT)
+        body.pack(fill="both", expand=True, padx=16, pady=(0, 14))
 
         left_pane = tk.Frame(body, bg=self.BG_SURFACE, width=330)
         left_pane.pack(side="left", fill="both", expand=False, padx=(0, 12))
