@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import ctypes
 import logging
+import os
 import platform
 import threading
 import time
@@ -582,3 +583,158 @@ class MacOSHotkeyListener:
                 edge="keydown",
             )
             self.state_machine.on_fallback_toggle(source=f"fallback:{self.config.fallback_hotkey}")
+
+
+class LinuxHotkeyListener:
+    """
+    Background Linux X11 hotkey listener using `pynput.keyboard.Listener`.
+    Provides the same `.start()`, `.stop()`, `.start_error`, `.is_running` interface
+    as `MacOSHotkeyListener`.
+    """
+
+    def __init__(self, config: HotkeyConfig, state_machine: FnGestureStateMachine) -> None:
+        self.config = config
+        self.state_machine = state_machine
+        self._listener: Any = None
+        self._running = False
+        self._start_error: str | None = None
+        self._key_down = False
+
+    @property
+    def is_running(self) -> bool:
+        return self._running
+
+    @property
+    def start_error(self) -> str | None:
+        return self._start_error
+
+    @staticmethod
+    def _resolve_target_key(pynput_keyboard: Any, hotkey_name: str) -> Any:
+        name = (hotkey_name or "right_alt").strip().lower()
+        alias_map = {
+            "right_option": "alt_r",
+            "right_alt": "alt_r",
+            "alt_r": "alt_r",
+            "left_alt": "alt_l",
+            "alt_l": "alt_l",
+            "right_control": "ctrl_r",
+            "right_ctrl": "ctrl_r",
+            "ctrl_r": "ctrl_r",
+            "left_ctrl": "ctrl_l",
+            "ctrl_l": "ctrl_l",
+            "right_shift": "shift_r",
+            "shift_r": "shift_r",
+        }
+        attr = alias_map.get(name, name)
+        key_obj = getattr(pynput_keyboard.Key, attr, None)
+        if key_obj is not None:
+            return key_obj
+        if len(name) == 1:
+            return pynput_keyboard.KeyCode.from_char(name)
+        return pynput_keyboard.Key.alt_r
+
+    def start(self, wait_timeout: float = 2.0) -> bool:
+        """Start the X11 pynput keyboard listener in a background thread."""
+        del wait_timeout
+        if not self.config.enable_fn_listener:
+            self._start_error = "Hotkey listener disabled in config.json."
+            log_event(logger, "hotkey_listener_disabled", level=logging.INFO)
+            return False
+
+        if not os.environ.get("DISPLAY"):
+            self._start_error = "X11 DISPLAY is not set; Linux hotkey listener inactive."
+            log_event(logger, "linux_hotkey_skipped_no_display", level=logging.WARNING, reason=self._start_error)
+            return False
+
+        try:
+            from Xlib import display as xlib_display  # type: ignore
+
+            dpy = xlib_display.Display()
+            has_record = dpy.has_extension("RECORD")
+            dpy.close()
+            if not has_record:
+                self._start_error = "X11 RECORD extension unavailable (XQuartz); use the Rec button."
+                log_event(
+                    logger,
+                    "linux_hotkey_record_extension_missing",
+                    level=logging.INFO,
+                    hint="Use the Rec button in the UI (XQuartz does not expose X11 RECORD).",
+                )
+                return False
+        except Exception:
+            pass
+
+        try:
+            from pynput import keyboard as pynput_keyboard  # type: ignore
+        except Exception as exc:
+            self._start_error = f"pynput unavailable ({exc}); manual Rec button still works."
+            log_event(logger, "linux_hotkey_pynput_unavailable", level=logging.WARNING, error=str(exc))
+            return False
+
+        target_key = self._resolve_target_key(pynput_keyboard, self.config.fallback_hotkey)
+
+        def _on_press(key: Any) -> None:
+            if key != target_key or self._key_down:
+                return
+            self._key_down = True
+            log_event(
+                logger,
+                "fallback_hotkey_triggered",
+                hotkey=self.config.fallback_hotkey,
+                mode=self.config.fallback_mode,
+                edge="down",
+            )
+            if self.config.fallback_mode == "hold":
+                self.state_machine.on_fn_down()
+            else:
+                self.state_machine.on_fallback_toggle(source=f"linux:{self.config.fallback_hotkey}")
+
+        def _on_release(key: Any) -> None:
+            if key != target_key or not self._key_down:
+                return
+            self._key_down = False
+            if self.config.fallback_mode == "hold":
+                self.state_machine.on_fn_up()
+
+        try:
+            listener = pynput_keyboard.Listener(on_press=_on_press, on_release=_on_release)
+            listener.daemon = True
+            listener.start()
+            self._listener = listener
+            self._running = True
+            self._start_error = None
+            log_event(
+                logger,
+                "linux_hotkey_listener_started",
+                fallback_hotkey=self.config.fallback_hotkey,
+                target_key=str(target_key),
+                mode=self.config.fallback_mode,
+            )
+            return True
+        except Exception as exc:
+            self._start_error = f"Failed to start X11 hotkey listener: {exc}"
+            log_exception_with_context(logger, "linux_hotkey_listener_failed", exc)
+            self._running = False
+            return False
+
+    def stop(self) -> None:
+        """Stop the pynput listener and reset state machine."""
+        self._running = False
+        self._key_down = False
+        if self._listener is not None:
+            try:
+                self._listener.stop()
+            except Exception as exc:
+                log_exception_with_context(logger, "linux_hotkey_stop_error", exc)
+            self._listener = None
+        self.state_machine.reset()
+
+
+def create_hotkey_listener(
+    config: HotkeyConfig,
+    state_machine: FnGestureStateMachine,
+) -> MacOSHotkeyListener | LinuxHotkeyListener:
+    """Create the platform-appropriate background hotkey listener."""
+    if platform.system() == "Darwin":
+        return MacOSHotkeyListener(config, state_machine)
+    return LinuxHotkeyListener(config, state_machine)

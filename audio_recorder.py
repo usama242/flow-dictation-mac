@@ -20,6 +20,7 @@ import array
 import logging
 import math
 import os
+import platform
 import shutil
 import signal
 import subprocess
@@ -194,9 +195,9 @@ class AudioRecorder:
 
         raise RuntimeError(
             "No supported audio capture backend found. Install one with:\n"
-            "  brew install sox        (recommended, lowest latency)\n"
-            "  or: brew install ffmpeg\n"
-            "  or: pip install sounddevice"
+            "  macOS: brew install sox  (or brew install ffmpeg)\n"
+            "  Linux: apt install sox pulseaudio-utils  (or apt install ffmpeg)\n"
+            "  or:    pip install sounddevice"
         )
 
     def _make_temp_wav_path(self) -> Path:
@@ -245,15 +246,29 @@ class AudioRecorder:
             elif backend == "ffmpeg":
                 assert binary is not None
                 device = self.config.avfoundation_device_index or "0"
+                system = platform.system()
+                if system == "Darwin":
+                    input_args = ["-f", "avfoundation", "-i", f":{device}"]
+                elif system == "Linux":
+                    use_pulse = bool(
+                        os.environ.get("PULSE_SERVER")
+                        or shutil.which("pactl")
+                        or os.environ.get("AUDIO_INPUT_FORMAT", "").lower() == "pulse"
+                    )
+                    linux_fmt = "pulse" if use_pulse else "alsa"
+                    linux_dev = os.environ.get("FLOW_AUDIO_DEVICE", "default")
+                    input_args = ["-f", linux_fmt, "-i", linux_dev]
+                elif system == "Windows":
+                    input_args = ["-f", "dshow", "-i", f"audio={device}"]
+                else:
+                    input_args = ["-f", "alsa", "-i", os.environ.get("FLOW_AUDIO_DEVICE", "default")]
+
                 cmd = [
                     binary,
                     "-hide_banner",
                     "-loglevel",
                     "error",
-                    "-f",
-                    "avfoundation",
-                    "-i",
-                    f":{device}",
+                    *input_args,
                     "-ar",
                     str(self.config.sample_rate),
                     "-ac",

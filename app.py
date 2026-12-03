@@ -19,6 +19,7 @@ import json
 import logging
 import os
 import platform
+import shutil
 import signal
 import sys
 import tempfile
@@ -39,8 +40,8 @@ from history_store import DictationRecord, HistoryStore
 from hotkey_fn import (
     FnGestureStateMachine,
     GestureAction,
-    MacOSHotkeyListener,
     check_macos_input_permissions,
+    create_hotkey_listener,
 )
 from injector import ActiveAppContext, TextInjector, get_active_app_context
 from language_router import LanguageRouter
@@ -74,7 +75,7 @@ class DictationController:
             double_tap_window_ms=config.hotkey.double_tap_window_ms,
             on_action=self._handle_gesture_action,
         )
-        self.hotkey_listener = MacOSHotkeyListener(config.hotkey, self.state_machine)
+        self.hotkey_listener = create_hotkey_listener(config.hotkey, self.state_machine)
 
         self._pipeline_lock = threading.Lock()
         self._active_trigger_mode = "hold"
@@ -96,9 +97,13 @@ class DictationController:
         self._log_startup_diagnostics()
         started = self.hotkey_listener.start()
         if not started and self.hotkey_listener.start_error:
+            if platform.system() == "Darwin":
+                detail = "Fn listener inactive — check Input Monitoring/Accessibility (manual Rec button still works)"
+            else:
+                detail = f"Hotkey listener inactive — {self.hotkey_listener.start_error}"
             self.ui.set_state(
                 UIState.ERROR,
-                detail="Fn listener inactive — check Input Monitoring/Accessibility (manual Rec button still works)",
+                detail=detail,
             )
         else:
             self.ui.set_state(
@@ -351,13 +356,19 @@ class DictationController:
                 self.ui.set_state(UIState.ERROR, detail=str(exc)[:100])
 
     def _log_startup_diagnostics(self) -> None:
+        system = platform.system()
+        platform_diag = (
+            {"permissions": check_macos_input_permissions()}
+            if system == "Darwin"
+            else {"linux_env": _check_linux_environment()}
+        )
         log_event(
             logger,
             "startup_environment",
-            macos_version=platform.mac_ver()[0] or platform.platform(),
+            os_version=platform.mac_ver()[0] or platform.platform(),
             python_version=platform.python_version(),
             pid=os.getpid(),
-            permissions=check_macos_input_permissions(),
+            **platform_diag,
             audio_backends=detect_audio_backends(),
             stt_backends=detect_stt_backends(self.config.stt),
             ollama_health=check_ollama_health(self.config.ollama),
@@ -371,9 +382,21 @@ class DictationController:
         )
 
 
+def _check_linux_environment() -> dict[str, str | None]:
+    """Inspect X11 display, PulseAudio server, and X11 clipboard/paste utilities on Linux."""
+    return {
+        "DISPLAY": os.environ.get("DISPLAY") or None,
+        "PULSE_SERVER": os.environ.get("PULSE_SERVER") or None,
+        "xdotool": shutil.which("xdotool"),
+        "xclip": shutil.which("xclip"),
+    }
+
+
 def run_env_check(config: AppConfig, config_path: Path, log_path: Path) -> int:
     """Run comprehensive environment diagnostics (`--check-env`)."""
-    perms = check_macos_input_permissions()
+    system = platform.system()
+    perms = check_macos_input_permissions() if system == "Darwin" else None
+    linux_env = _check_linux_environment() if system != "Darwin" else None
     audio = detect_audio_backends()
     stt = detect_stt_backends(config.stt)
     ollama = check_ollama_health(config.ollama)
@@ -388,7 +411,7 @@ def run_env_check(config: AppConfig, config_path: Path, log_path: Path) -> int:
 
     report = {
         "system": {
-            "platform": platform.system(),
+            "platform": system,
             "macos_version": platform.mac_ver()[0] or "n/a",
             "architecture": platform.machine(),
             "python_version": platform.python_version(),
@@ -397,6 +420,7 @@ def run_env_check(config: AppConfig, config_path: Path, log_path: Path) -> int:
             "log_path": str(log_path),
         },
         "macos_permissions": perms,
+        "linux_environment": linux_env,
         "audio_backends": audio,
         "stt_backends": stt,
         "ollama": ollama,
@@ -404,13 +428,23 @@ def run_env_check(config: AppConfig, config_path: Path, log_path: Path) -> int:
         "active_config": config_to_dict(config),
     }
 
-    log_event(logger, "env_check_executed", permissions=perms, audio=audio, stt=stt, ollama=ollama, tk_ok=tk_ok)
+    log_event(
+        logger,
+        "env_check_executed",
+        permissions=perms,
+        linux_env=linux_env,
+        audio=audio,
+        stt=stt,
+        ollama=ollama,
+        tk_ok=tk_ok,
+    )
     print("\n=== Flow Dictation Environment Check ===")
     print(json.dumps(report, indent=2, ensure_ascii=False))
 
     print("\n--- Actionable Summary ---")
     if not any(audio.values()):
-        print("[FAIL] No audio capture backend found. Run: brew install sox  (or brew install ffmpeg)")
+        hint = "brew install sox  (or brew install ffmpeg)" if system == "Darwin" else "apt install sox pulseaudio-utils"
+        print(f"[FAIL] No audio capture backend found. Run: {hint}")
     else:
         print(f"[OK]   Audio backends detected: {[k for k, v in audio.items() if v]}")
 
@@ -439,14 +473,21 @@ def run_env_check(config: AppConfig, config_path: Path, log_path: Path) -> int:
             f"       Start Ollama with: ollama serve"
         )
 
-    if perms.get("accessibility_trusted") is False or perms.get("input_monitoring_granted") is False:
+    if system == "Darwin":
+        if perms and (perms.get("accessibility_trusted") is False or perms.get("input_monitoring_granted") is False):
+            print(
+                "[WARN] Grant Input Monitoring & Accessibility permissions in:\n"
+                "       System Settings -> Privacy & Security -> Input Monitoring / Accessibility\n"
+                "       Also set Keyboard -> 'Press Globe key to' -> 'Do Nothing' if macOS intercepts Fn."
+            )
+        else:
+            print(f"[INFO] macOS permissions status: {perms}")
+    elif linux_env is not None:
         print(
-            "[WARN] Grant Input Monitoring & Accessibility permissions in:\n"
-            "       System Settings -> Privacy & Security -> Input Monitoring / Accessibility\n"
-            "       Also set Keyboard -> 'Press Globe key to' -> 'Do Nothing' if macOS intercepts Fn."
+            f"[INFO] Linux X11/Audio: DISPLAY={linux_env['DISPLAY']}, "
+            f"PULSE_SERVER={linux_env['PULSE_SERVER']}, "
+            f"xdotool={linux_env['xdotool']}, xclip={linux_env['xclip']}"
         )
-    else:
-        print(f"[INFO] macOS permissions status: {perms}")
 
     return 0
 

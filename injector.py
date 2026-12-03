@@ -11,6 +11,7 @@ from __future__ import annotations
 import ctypes
 import logging
 import platform
+import shutil
 import subprocess
 import threading
 import time
@@ -37,9 +38,34 @@ class ActiveAppContext:
 
 
 def get_active_app_context(timeout_sec: float = 1.5) -> ActiveAppContext:
-    """Query macOS System Events for the frontmost application name and window title."""
-    if platform.system() != "Darwin":
-        return ActiveAppContext(app_name=platform.system())
+    """Query active application name and window title (macOS System Events or Linux X11 xdotool)."""
+    system = platform.system()
+    if system == "Linux":
+        if shutil.which("xdotool"):
+            try:
+                proc = subprocess.run(
+                    ["xdotool", "getactivewindow", "getwindowname"],
+                    capture_output=True,
+                    text=True,
+                    timeout=timeout_sec,
+                )
+                if proc.returncode == 0:
+                    title = proc.stdout.strip()
+                    ctx = ActiveAppContext(app_name=title[:32] or "Linux", window_title=title)
+                    log_event(
+                        logger,
+                        "active_app_captured",
+                        level=logging.DEBUG,
+                        app_name=ctx.app_name,
+                        window_title=ctx.window_title,
+                    )
+                    return ctx
+            except Exception as exc:
+                log_event(logger, "active_app_capture_warning", level=logging.DEBUG, error=str(exc))
+        return ActiveAppContext(app_name="Linux")
+
+    if system != "Darwin":
+        return ActiveAppContext(app_name=system)
 
     script = (
         'tell application "System Events"\n'
@@ -86,8 +112,25 @@ def get_active_app_context(timeout_sec: float = 1.5) -> ActiveAppContext:
 
 
 def read_from_clipboard() -> str | None:
-    """Read current UTF-8 text from the macOS pasteboard via `pbpaste`."""
-    if platform.system() != "Darwin":
+    """Read current UTF-8 text from the system clipboard (`pbpaste` on macOS, `xclip`/`xsel` on Linux)."""
+    system = platform.system()
+    if system == "Linux":
+        cmd: list[str] | None = None
+        if shutil.which("xclip"):
+            cmd = ["xclip", "-selection", "clipboard", "-o"]
+        elif shutil.which("xsel"):
+            cmd = ["xsel", "--clipboard", "--output"]
+        if cmd is None:
+            return None
+        try:
+            proc = subprocess.run(cmd, capture_output=True, timeout=1.5)
+            if proc.returncode == 0:
+                return proc.stdout.decode("utf-8", errors="replace")
+        except Exception as exc:
+            log_event(logger, "clipboard_read_failed", level=logging.WARNING, error=str(exc))
+        return None
+
+    if system != "Darwin":
         return None
     try:
         proc = subprocess.run(
@@ -104,8 +147,30 @@ def read_from_clipboard() -> str | None:
 
 
 def copy_to_clipboard(text: str) -> bool:
-    """Write UTF-8 text to the macOS pasteboard via `pbcopy`."""
-    if platform.system() != "Darwin":
+    """Write UTF-8 text to the system clipboard (`pbcopy` on macOS, `xclip`/`xsel` on Linux)."""
+    system = platform.system()
+    if system == "Linux":
+        cmd: list[str] | None = None
+        if shutil.which("xclip"):
+            cmd = ["xclip", "-selection", "clipboard"]
+        elif shutil.which("xsel"):
+            cmd = ["xsel", "--clipboard", "--input"]
+        if cmd is None:
+            return False
+        try:
+            proc = subprocess.run(
+                cmd,
+                input=text.encode("utf-8"),
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=1.5,
+            )
+            return proc.returncode == 0
+        except Exception as exc:
+            log_exception_with_context(logger, "clipboard_write_failed", exc)
+            return False
+
+    if system != "Darwin":
         return False
     try:
         proc = subprocess.run(
@@ -188,8 +253,9 @@ class TextInjector:
             log_event(logger, "inject_dry_run_skipped", chars=len(text))
             return {"pasted": False, "reason": "dry_run_no_paste"}
 
-        if platform.system() != "Darwin":
-            log_event(logger, "inject_non_macos_skipped", level=logging.WARNING)
+        system = platform.system()
+        if system not in ("Darwin", "Linux"):
+            log_event(logger, "inject_unsupported_platform_skipped", level=logging.WARNING, system=system)
             return {"pasted": False, "reason": "non_macos"}
 
         previous_clipboard: str | None = None
@@ -197,7 +263,7 @@ class TextInjector:
             previous_clipboard = read_from_clipboard()
 
         if not copy_to_clipboard(text):
-            return {"pasted": False, "reason": "pbcopy_failed"}
+            return {"pasted": False, "reason": "pbcopy_failed" if system == "Darwin" else "clipboard_copy_failed"}
 
         if self.config.pre_paste_delay_ms > 0:
             time.sleep(self.config.pre_paste_delay_ms / 1000.0)
@@ -205,19 +271,46 @@ class TextInjector:
         method_used = self.config.paste_method.lower()
         pasted = False
 
-        if method_used in ("auto", "quartz"):
-            try:
-                pasted = _send_cmd_v_quartz()
-                if pasted:
-                    method_used = "quartz"
-            except Exception as exc:
-                log_event(logger, "paste_quartz_error", level=logging.WARNING, error=str(exc))
-                pasted = False
+        if system == "Darwin":
+            if method_used in ("auto", "quartz"):
+                try:
+                    pasted = _send_cmd_v_quartz()
+                    if pasted:
+                        method_used = "quartz"
+                except Exception as exc:
+                    log_event(logger, "paste_quartz_error", level=logging.WARNING, error=str(exc))
+                    pasted = False
 
-        if not pasted and self.config.paste_method.lower() in ("auto", "applescript"):
-            pasted = _send_cmd_v_applescript()
-            if pasted:
-                method_used = "applescript"
+            if not pasted and self.config.paste_method.lower() in ("auto", "applescript"):
+                pasted = _send_cmd_v_applescript()
+                if pasted:
+                    method_used = "applescript"
+        else:
+            # Linux X11 paste via xdotool
+            if shutil.which("xdotool"):
+                try:
+                    proc = subprocess.run(
+                        ["xdotool", "key", "--clearmodifiers", "ctrl+v"],
+                        capture_output=True,
+                        text=True,
+                        timeout=2.5,
+                    )
+                    pasted = proc.returncode == 0
+                    if pasted:
+                        method_used = "xdotool"
+                    else:
+                        log_event(
+                            logger,
+                            "paste_xdotool_error",
+                            level=logging.WARNING,
+                            exit_code=proc.returncode,
+                            stderr=proc.stderr.strip(),
+                        )
+                except Exception as exc:
+                    log_event(logger, "paste_xdotool_error", level=logging.WARNING, error=str(exc))
+            else:
+                log_event(logger, "paste_xdotool_missing", level=logging.WARNING)
+                method_used = "xdotool_missing"
 
         log_event(
             logger,

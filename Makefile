@@ -3,18 +3,28 @@ VENV ?= .venv
 VENV_PYTHON := $(VENV)/bin/python3
 VENV_PIP := $(VENV)/bin/pip
 OLLAMA_MODEL ?= llama3.2:3b
+DOCKER_IMAGE ?= flow-dictation:latest
+WHISPER_MODEL ?= tiny
 
-.PHONY: help setup install brew-deps venv config ollama-model check test run headless clean
+.PHONY: help setup install brew-deps venv config ollama-model check test run headless clean \
+        docker-build docker-check docker-test docker-run docker-headless
 
 help:
-	@echo "Flow Dictation for macOS — Available targets:"
-	@echo "  make setup      Install Homebrew deps, create .venv, install mlx-whisper, init config, pull Ollama model"
-	@echo "  make install    Alias for make setup"
-	@echo "  make check      Run environment & permissions diagnostics (./run.sh --check-env)"
-	@echo "  make test       Run internal self-tests (./run.sh --selftest)"
-	@echo "  make run        Launch Flow Dictation (GUI if Tkinter available, else headless)"
-	@echo "  make headless   Launch Flow Dictation in terminal CLI mode"
-	@echo "  make clean      Remove Python cache directories"
+	@echo "Flow Dictation — Available targets:"
+	@echo "  make setup           Install Homebrew deps, create .venv, install mlx-whisper, init config, pull Ollama model"
+	@echo "  make install         Alias for make setup"
+	@echo "  make check           Run environment & permissions diagnostics (./run.sh --check-env)"
+	@echo "  make test            Run internal self-tests (./run.sh --selftest)"
+	@echo "  make run             Launch Flow Dictation (GUI if Tkinter available, else headless)"
+	@echo "  make headless        Launch Flow Dictation in terminal CLI mode"
+	@echo "  make clean           Remove Python cache directories"
+	@echo ""
+	@echo "Docker targets (Linux, macOS XQuartz, Windows WSL2/WSLg):"
+	@echo "  make docker-build    Build multi-stage Docker image (WHISPER_MODEL=$(WHISPER_MODEL))"
+	@echo "  make docker-check    Run --check-env inside the container"
+	@echo "  make docker-test     Run --selftest inside the container"
+	@echo "  make docker-run      Run containerized GUI + floating pill (auto-detects X11/PulseAudio)"
+	@echo "  make docker-headless Run containerized Flow Dictation in headless CLI mode"
 
 install: setup
 
@@ -83,3 +93,70 @@ headless:
 
 clean:
 	rm -rf __pycache__ .pytest_cache
+
+docker-build:
+	docker build --build-arg WHISPER_MODEL="$(WHISPER_MODEL)" -t "$(DOCKER_IMAGE)" .
+
+docker-check:
+	@mkdir -p data logs
+	docker run --rm \
+		--add-host=host.docker.internal:host-gateway \
+		-v "$(CURDIR)/data:/app/data" \
+		-v "$(CURDIR)/logs:/app/logs" \
+		"$(DOCKER_IMAGE)" --check-env
+
+docker-test:
+	@mkdir -p data logs
+	docker run --rm \
+		--add-host=host.docker.internal:host-gateway \
+		-v "$(CURDIR)/data:/app/data" \
+		-v "$(CURDIR)/logs:/app/logs" \
+		"$(DOCKER_IMAGE)" --selftest
+
+docker-run:
+	@mkdir -p data logs
+	@OS=$$(uname -s); \
+	if [ "$$OS" = "Darwin" ]; then \
+		if [ -d /Applications/Utilities/XQuartz.app ]; then \
+			defaults write org.xquartz.X11 nolisten_tcp -boolean false 2>/dev/null || true; \
+			pgrep -x Xquartz >/dev/null 2>&1 || { open -a XQuartz; sleep 2; }; \
+			DISPLAY=:0 /opt/X11/bin/xhost +localhost >/dev/null 2>&1 || true; \
+		fi; \
+		if command -v pulseaudio >/dev/null 2>&1; then \
+			pgrep -x pulseaudio >/dev/null 2>&1 || pulseaudio --load="module-native-protocol-tcp auth-anonymous=1" --exit-idle-time=-1 --daemon 2>/dev/null || true; \
+		fi; \
+		DISP="$${DISPLAY:-host.docker.internal:0}"; \
+		PULSE="$${PULSE_SERVER:-tcp:host.docker.internal:4713}"; \
+		docker run --rm -it \
+			--add-host=host.docker.internal:host-gateway \
+			-e DISPLAY="$$DISP" \
+			-e PULSE_SERVER="$$PULSE" \
+			-v "$(CURDIR)/data:/app/data" \
+			-v "$(CURDIR)/logs:/app/logs" \
+			"$(DOCKER_IMAGE)"; \
+	else \
+		DISP="$${DISPLAY:-:0}"; \
+		PULSE="$${PULSE_SERVER:-unix:/run/user/$$(id -u)/pulse/native}"; \
+		EXTRA_VOLS=""; \
+		[ -d /tmp/.X11-unix ] && EXTRA_VOLS="$$EXTRA_VOLS -v /tmp/.X11-unix:/tmp/.X11-unix:rw"; \
+		[ -d /mnt/wslg/.X11-unix ] && EXTRA_VOLS="$$EXTRA_VOLS -v /mnt/wslg/.X11-unix:/tmp/.X11-unix:rw"; \
+		[ -S "/run/user/$$(id -u)/pulse/native" ] && EXTRA_VOLS="$$EXTRA_VOLS -v /run/user/$$(id -u)/pulse/native:/run/user/$$(id -u)/pulse/native"; \
+		[ -S /mnt/wslg/PulseServer ] && EXTRA_VOLS="$$EXTRA_VOLS -v /mnt/wslg/PulseServer:/mnt/wslg/PulseServer" && PULSE="unix:/mnt/wslg/PulseServer"; \
+		docker run --rm -it \
+			--add-host=host.docker.internal:host-gateway \
+			-e DISPLAY="$$DISP" \
+			-e PULSE_SERVER="$$PULSE" \
+			$$EXTRA_VOLS \
+			-v "$(CURDIR)/data:/app/data" \
+			-v "$(CURDIR)/logs:/app/logs" \
+			"$(DOCKER_IMAGE)"; \
+	fi
+
+docker-headless:
+	@mkdir -p data logs
+	docker run --rm -it \
+		--add-host=host.docker.internal:host-gateway \
+		-e PULSE_SERVER="$${PULSE_SERVER:-tcp:host.docker.internal:4713}" \
+		-v "$(CURDIR)/data:/app/data" \
+		-v "$(CURDIR)/logs:/app/logs" \
+		"$(DOCKER_IMAGE)" --headless

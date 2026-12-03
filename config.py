@@ -9,6 +9,7 @@ Uses only Python standard library dataclasses and JSON.
 from __future__ import annotations
 
 import json
+import os
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
@@ -214,6 +215,34 @@ def load_config(config_path: Path | None = None, project_root: Path | None = Non
         history=_merge_dataclass(HistoryConfig, raw.get("history")),
         logging=_merge_dataclass(LoggingConfig, raw.get("logging")),
     )
+
+    # Environment variable overrides (useful for containerized / Linux runs)
+    ollama_url = os.environ.get("FLOW_OLLAMA_URL") or os.environ.get("OLLAMA_HOST")
+    if ollama_url:
+        ollama_url = ollama_url.strip()
+        if ollama_url and not ollama_url.startswith(("http://", "https://")):
+            ollama_url = f"http://{ollama_url}"
+        cfg.ollama.base_url = ollama_url.rstrip("/")
+
+    if stt_engine := os.environ.get("FLOW_STT_ENGINE"):
+        cfg.stt.engine = stt_engine.strip()
+
+    if whisper_cpp_model := os.environ.get("FLOW_WHISPER_CPP_MODEL"):
+        cfg.stt.whisper_cpp_model = whisper_cpp_model.strip()
+
+    if (show_pill := os.environ.get("FLOW_SHOW_PILL")) is not None:
+        val = show_pill.strip().lower()
+        if val in ("1", "true", "yes", "on"):
+            cfg.ui.show_floating_pill = True
+        elif val in ("0", "false", "no", "off"):
+            cfg.ui.show_floating_pill = False
+
+    if (dry_run := os.environ.get("FLOW_DRY_RUN_NO_PASTE")) is not None:
+        val = dry_run.strip().lower()
+        if val in ("1", "true", "yes", "on"):
+            cfg.injector.dry_run_no_paste = True
+        elif val in ("0", "false", "no", "off"):
+            cfg.injector.dry_run_no_paste = False
 
     # Defensive clamping for timing thresholds
     cfg.hotkey.hold_threshold_ms = max(80, min(1500, int(cfg.hotkey.hold_threshold_ms)))

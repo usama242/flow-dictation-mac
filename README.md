@@ -1,13 +1,26 @@
-# Flow Dictation for macOS
+# Flow Dictation
 
-A modular, privacy-first, local macOS voice-to-text dictation utility inspired by **Wispr Flow**.
+A modular, privacy-first, local voice-to-text dictation utility inspired by **Wispr Flow** — available natively on **macOS** and **Linux**, or containerized via **Docker** for **Linux**, **macOS (XQuartz + PulseAudio)**, and **Windows PC (WSL2/WSLg)**.
 
 - **Zero audio retention:** Temporary 16 kHz mono WAV files are deleted immediately after transcription completes.
-- **100% local AI pipeline:** Local Whisper (`mlx-whisper` or `whisper.cpp`) + local **Ollama** text cleanup (`llama3.2:3b` by default, with automatic raw-text fallback if Ollama is unavailable).
-- **Native macOS `Fn` / Globe gestures:** Press-and-Hold to dictate, Double-Tap for hands-free mode, plus configurable fallback hotkeys (`right_option`).
+- **100% local AI pipeline:** Local Whisper (`mlx-whisper` on Apple Silicon, `whisper.cpp` in Docker/Linux/Intel, or `whisper` CLI) + local **Ollama** text cleanup (`llama3.2:3b` by default, with automatic raw-text fallback if Ollama is unavailable).
+- **Native `Fn` / Globe & cross-platform hotkeys:** Press-and-Hold to dictate, Double-Tap for hands-free mode, plus configurable fallback hotkeys (`right_option`) and X11 hotkey support via `pynput`.
 - **Multi-language + spoken key-phrase override:** Say `"Language: Italian. ..."` (or `"Switch to Spanish, ..."`) at the start of an utterance to strip the trigger phrase and force transcription + cleanup in that language.
-- **History UI & Headless CLI:** Searchable text-only History window via Tkinter (with automatic headless CLI fallback).
+- **Enhanced Companion UI & Floating Status Pill:**
+  - **Floating Overlay Pill** (`ui.show_floating_pill` / `FLOW_SHOW_PILL=true`): Always-on-top HUD showing live animated pipeline states (`Idle`, `Listening (Hold)`, `Listening (Hands-Free)`, `Transcribing`, `Cleaning`, `Pasted`, `Error`), active/detected language badge, target app name, and a History toggle.
+  - **Companion History Window:** Search and filter text-only past dictations, inspect **Raw vs. Cleaned** output side-by-side, one-click Copy Cleaned / Copy Raw, Delete / Clear History, manual Record/Stop toggle, and language lock selector — with automatic headless CLI fallback when no display is available.
 - **Verbose diagnostics:** Structured millisecond logs in `logs/dictation_debug.log`.
+
+---
+
+## Cross-Platform Support
+
+| Platform | Recommended Mode | STT Engine | Audio & Display |
+| :--- | :--- | :--- | :--- |
+| **macOS (Apple Silicon)** | Native (`make setup && make run`) | `mlx-whisper` | CoreAudio (`sox`/`ffmpeg`) + native Tkinter |
+| **macOS (Docker)** | `make docker-run` | `whisper.cpp` (`whisper-cli`) | XQuartz + PulseAudio TCP |
+| **Linux (Native / Docker)** | `make docker-run` or native | `whisper.cpp` (`whisper-cli`) | X11 (`/tmp/.X11-unix`) + PulseAudio / PipeWire |
+| **Windows PC (WSL2/WSLg)** | `make docker-run` or `docker compose` | `whisper.cpp` (`whisper-cli`) | WSLg (`/mnt/wslg/.X11-unix` + `PulseServer`) |
 
 ---
 
@@ -44,6 +57,62 @@ make run     # Launches Flow Dictation
 Other `Makefile` targets:
 - `make headless` — Launch in terminal CLI mode (`./run.sh --headless`)
 - `make clean` — Remove Python cache directories
+
+---
+
+## Docker Setup & Usage (Linux, macOS, Windows WSL2/WSLg)
+
+Flow Dictation includes a multi-stage `Dockerfile` (`debian:bookworm-slim` builder for static `whisper-cli` + `python:3.12-slim-bookworm` runtime) and `docker-compose.yml`. By default it bundles the `ggml-tiny.bin` (~75 MB) model for out-of-the-box offline transcription.
+
+### 1. Build & Verify
+
+```bash
+make docker-build     # Build image with WHISPER_MODEL=tiny (set WHISPER_MODEL=base or WHISPER_MODEL=none to customize)
+make docker-check     # Run --check-env inside the container
+make docker-test      # Run --selftest inside the container
+```
+
+### 2. Run (`make docker-run` / `make docker-headless`)
+
+`make docker-run` automatically detects your OS and wires up X11 + PulseAudio sockets:
+
+```bash
+make docker-run       # GUI + floating status pill
+make docker-headless  # Terminal CLI mode (--headless)
+```
+
+Or use Docker Compose directly (`docker compose up`):
+
+- **Linux (X11 + PulseAudio / PipeWire):**
+  1. Allow local Docker X11 access: `xhost +local:docker`
+  2. Uncomment the Linux X11 and PulseAudio socket mounts in `docker-compose.yml` (or use `make docker-run`), and set:
+     ```bash
+     export DISPLAY=:0
+     export PULSE_SERVER=unix:/run/user/$(id -u)/pulse/native
+     ```
+- **macOS (XQuartz + PulseAudio over TCP):**
+  1. Install XQuartz and PulseAudio (`brew install --cask xquartz && brew install pulseaudio`).
+  2. In XQuartz Preferences → Security, enable **"Allow connections from network clients"**, then run:
+     ```bash
+     xhost +127.0.0.1
+     pulseaudio --load="module-native-protocol-tcp auth-ip-acl=127.0.0.1;172.16.0.0/12" --exit-idle-time=-1
+     ```
+  3. Run `make docker-run` (defaults to `DISPLAY=host.docker.internal:0` and `PULSE_SERVER=tcp:host.docker.internal:4713`).
+- **Windows PC (WSL2 / WSLg):**
+  1. Run inside your WSL2 distro with Docker Desktop (WSL2 backend).
+  2. Uncomment the WSLg mounts in `docker-compose.yml` (or use `make docker-run`):
+     ```bash
+     export DISPLAY=:0
+     export PULSE_SERVER=unix:/mnt/wslg/PulseServer
+     ```
+
+### 3. Ollama Host Networking
+
+The container connects to Ollama running on your host machine via `http://host.docker.internal:11434` (`FLOW_OLLAMA_URL`, with `host.docker.internal:host-gateway` configured in `docker-compose.yml` and `Makefile`). Make sure Ollama on the host is listening on `0.0.0.0:11434` (e.g. `OLLAMA_HOST=0.0.0.0 ollama serve`) if running from Linux/WSL2.
+
+### 4. Custom Models
+
+To use a different GGML model without rebuilding, place `ggml-*.bin` in `./models/` and mount `- ./models:/app/models` in `docker-compose.yml`. `docker-entrypoint.sh` auto-detects `/app/models/ggml-*.bin` and exports `FLOW_WHISPER_CPP_MODEL`.
 
 ---
 
@@ -127,7 +196,11 @@ Local settings live in `config.json` (git-ignored; `config.example.json` is the 
 
 ```text
 flow-dictation-mac/
-├── Makefile                # Automated macOS setup, check, test, and run targets
+├── Dockerfile              # Multi-stage build (whisper.cpp builder + slim Python 3.12 runtime)
+├── docker-compose.yml      # Cross-platform Compose service with X11/PulseAudio & Ollama host networking
+├── docker-entrypoint.sh    # Auto-detects GGML model, initializes config.json, launches app.py
+├── .dockerignore           # Excludes .git, .venv, caches, logs, data, and local config.json
+├── Makefile                # Native macOS & Docker setup, check, test, and run targets
 ├── app.py                  # Main orchestrator + --check-env / --selftest CLI
 ├── config.py               # Typed configuration dataclasses + JSON loader
 ├── config.json             # Your local config (git-ignored)
@@ -140,7 +213,7 @@ flow-dictation-mac/
 ├── ollama_cleaner.py       # Context-aware Ollama text cleanup + graceful fallback
 ├── history_store.py        # Text-only JSONL history store (data/history.jsonl)
 ├── injector.py             # Active macOS app context + clipboard-preserving Cmd+V paste
-├── ui_app.py               # History & Controls window + CLI fallback
+├── ui_app.py               # Floating status pill + History & Controls window + CLI fallback
 ├── run.sh                  # Convenience launcher (auto-detects .venv)
 ├── data/                   # Text-only history.jsonl (never contains audio)
 └── logs/                   # Rotating dictation_debug.log

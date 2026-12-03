@@ -60,7 +60,7 @@
   "ollama": {
     "enabled": true,
     "base_url": "http://localhost:11434",
-    "model": "qwen2.5:7b",
+    "model": "llama3.2:3b",
     "timeout_sec": 20,
     "temperature": 0.1,
     "custom_vocabulary": [
