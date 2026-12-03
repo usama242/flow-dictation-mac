@@ -1,0 +1,105 @@
+{
+  "hotkey": {
+    "enable_fn_listener": true,
+    "fn_keycodes": [63, 179],
+    "hold_threshold_ms": 230,
+    "double_tap_window_ms": 400,
+    "fallback_hotkey": "right_option",
+    "fallback_mode": "toggle",
+    "ignore_when_other_modifiers_held": true
+  },
+  "audio": {
+    "backend": "auto",
+    "sample_rate": 16000,
+    "channels": 1,
+    "avfoundation_device_index": "0",
+    "min_duration_sec": 0.25,
+    "max_duration_sec": 180.0,
+    "silence_threshold_dbfs": -52.0,
+    "temp_dir": ""
+  },
+  "language": {
+    "default_mode": "auto",
+    "fallback_language": "en",
+    "supported_languages": {
+      "en": ["english", "inglese", "inglés", "anglais", "englisch"],
+      "it": ["italian", "italiano", "italien", "italienisch"],
+      "es": ["spanish", "español", "espanol", "spagnolo", "espagnol", "spanisch"],
+      "fr": ["french", "français", "francais", "francese", "französisch"],
+      "de": ["german", "deutsch", "tedesco", "allemand", "alemán"],
+      "hi": ["hindi", "हिन्दी", "हिंदी"],
+      "pt": ["portuguese", "português", "portugues", "portoghese"],
+      "nl": ["dutch", "nederlands", "olandese"],
+      "ja": ["japanese", "日本語", "giapponese"]
+    },
+    "override_prefixes": [
+      "language",
+      "lingua",
+      "idioma",
+      "langue",
+      "sprache",
+      "switch language to",
+      "switch to",
+      "dictate in"
+    ],
+    "strip_override_phrase": true,
+    "override_persistence": "per_utterance",
+    "retranscribe_on_override": true
+  },
+  "stt": {
+    "engine": "auto",
+    "mlx_model": "mlx-community/whisper-large-v3-turbo",
+    "mlx_cli_path": "",
+    "whisper_cpp_binary": "",
+    "whisper_cpp_model": "",
+    "whisper_cli_path": "",
+    "whisper_cli_model": "base",
+    "timeout_sec": 90,
+    "extra_args": []
+  },
+  "ollama": {
+    "enabled": true,
+    "base_url": "http://localhost:11434",
+    "model": "qwen2.5:7b",
+    "timeout_sec": 20,
+    "temperature": 0.1,
+    "custom_vocabulary": [
+      "Kubernetes",
+      "Terraform",
+      "Ansible",
+      "Docker",
+      "Ollama",
+      "Wispr Flow",
+      "macOS",
+      "TypeScript",
+      "Next.js",
+      "PostgreSQL"
+    ]
+  },
+  "injector": {
+    "paste_method": "auto",
+    "preserve_clipboard": true,
+    "clipboard_restore_delay_ms": 280,
+    "pre_paste_delay_ms": 60,
+    "dry_run_no_paste": false
+  },
+  "ui": {
+    "enabled": true,
+    "show_floating_pill": true,
+    "open_history_on_start": true,
+    "pill_opacity": 0.94,
+    "pill_bottom_offset_px": 56
+  },
+  "history": {
+    "file_path": "data/history.jsonl",
+    "max_entries": 2000
+  },
+  "logging": {
+    "log_dir": "logs",
+    "log_filename": "dictation_debug.log",
+    "level": "DEBUG",
+    "console_enabled": true,
+    "max_bytes": 5242880,
+    "backup_count": 5
+  }
+}
